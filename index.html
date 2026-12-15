@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<meta name="color-scheme" content="dark">
+	<title>Star shader</title>
+	<meta name="description" content="Make up stars, planets and black holes, and edit how they look, live, with their JSON5 alongside. Export them as pictures, GIFs, videos or Picfunk projects.">
+	<meta name="theme-color" content="#10121a">
+	<!-- Link previews, with absolute addresses, which some sites need -->
+	<meta property="og:type" content="website">
+	<meta property="og:url" content="https://star-shader.picfunk.art/">
+	<meta property="og:title" content="Star shader">
+	<meta property="og:description" content="Generate stars, planets & black holes procedurally, edit how they look live, and export!">
+	<meta property="og:image" content="https://star-shader.picfunk.art/og.png">
+	<meta property="og:image:width" content="1200">
+	<meta property="og:image:height" content="630">
+	<meta property="og:image:alt" content="A ringed orange gas giant against stars and purple nebulae">
+	<meta name="twitter:card" content="summary_large_image">
+	<link rel="icon" type="image/png" href="icon.png">
+	<link rel="preload" href="fonts/ubuntu/Ubuntu-Regular.ttf" as="font" type="font/ttf" crossorigin>
+	<link rel="preload" href="fonts/ubuntu/Ubuntu-Bold.ttf" as="font" type="font/ttf" crossorigin>
+	<link rel="preload" href="fonts/mono/anka-bold.ttf" as="font" type="font/ttf" crossorigin>
+	<link rel="stylesheet" href="style.css">
+	<script type="module">
+		const fail = e => {
+			console.error(e)
+			const p = document.getElementById("error")
+			p.hidden = false
+			p.textContent = `Couldn't start: ${e?.message ?? e}. This page needs WebGL2.`
+		}
+		try {
+			await import("./vendor/gamma-webgl2.min.js")
+			await Gamma(undefined, globalThis)
+			await import("./src/main.js")
+		} catch (e) { fail(e) }
+	</script>
+</head>
+<body>
+	<main id="stage" aria-label="The star: drag to turn it, scroll to zoom">
+		<div class="bar">
+			<button id="undo" type="button" title="Undo (Ctrl+Z)" aria-label="Undo"></button>
+			<button id="redo" type="button" title="Redo (Ctrl+Shift+Z)" aria-label="Redo"></button>
+			<i></i>
+			<button id="play" type="button"></button>
+			<select id="speed" title="How fast time passes" aria-label="Speed"><option value="1">1×</option><option value="4">4×</option><option value="16">16×</option><option value="64">64×</option></select>
+			<button id="orbit" type="button" title="Keep turning" aria-label="Keep turning"></button>
+			<button id="view" type="button" title="Reset the view (double click)" aria-label="Reset the view"></button>
+			<i></i>
+			<button id="open" type="button" title="Open a Picfunk project made here (Ctrl+O), or drop one on the page" aria-label="Open a Picfunk project"></button>
+			<button id="save" type="button" title="Export (Ctrl+S exports again)" aria-label="Export" aria-controls="export"></button>
+		</div>
+		<div id="export" class="popup" role="dialog" aria-label="Export" hidden></div>
+		<div id="toasts" aria-live="polite"></div>
+		<p id="error" hidden></p>
+		<p class="foot">Drag to turn, scroll to zoom. Drawn with <a href="https://github.com/project-locus/gamma" target="_blank" rel="noopener">Gamma</a>. Source on <a href="https://github.com/BlobTheKat/star-shader" target="_blank" rel="noopener">GitHub</a></p>
+	</main>
+	<aside id="panel"></aside>
+	<section id="dock" aria-label="JSON5"></section>
+</body>
+</html>

@@ -1,0 +1,20 @@
+{
+	"clouds": "\ue000",
+	"colors": "\ue001",
+	"dice": "\ue002",
+	"down": "\ue003",
+	"generate": "\ue004",
+	"ground": "\ue005",
+	"light": "\ue006",
+	"orbit": "\ue007",
+	"pattern": "\ue008",
+	"pause": "\ue009",
+	"play": "\ue00a",
+	"redo": "\ue00b",
+	"reset": "\ue00c",
+	"ring": "\ue00d",
+	"save": "\ue00e",
+	"space": "\ue00f",
+	"undo": "\ue010",
+	"view": "\ue011"
+}
