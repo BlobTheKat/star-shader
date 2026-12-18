@@ -27,14 +27,14 @@ const ABOUT = {
 	level: ["Balance", "Above 0 there's more light, below it more dark"], lowestAt: ["Darkest from", "How deep patches have to be to be the darkest: lower for more of them"], highestAt: ["Lightest from", "How high patches have to be to be highlights: lower for more of them"],
 	noiseScale: ["Detail", "How many shapes there are across it"], stretch: ["Stretch", "Below 1, shapes are stretched along the equator into bands. Above, they're squeezed"],
 	offsetX: ["Across", "Which part of the pattern shows, across"], offsetY: ["Up", "Which part of the pattern shows, up and down"],
-	speed: ["Spin", "How fast it turns. Below 0, backwards"], drift: ["Cloud drift", "How fast clouds move over the ground"], tilt: ["Tilt", "How far its axis leans, in degrees"],
-	desert: ["Desert", "How much more desert there is around one latitude"], desertAt: ["Desert latitude", "0 at the equator to 1 at the poles"],
+	speed: ["Spin", "How fast it turns. Below 0, backwards"], drift: ["Drift", "How fast clouds move over the ground, and the ice's edge shifts"], tilt: ["Tilt", "How far its axis leans, in degrees"],
+	desert: ["Desert", "How much more desert there is either side of the equator. Below 0, on the equator"],
 	ice: ["Ice caps", "How far ice reaches from the poles"], iceColor: ["Ice color", "What color the ice is"], iceRough: ["Ice roughness", "How uneven the ice's edge is"],
 	shadow: ["Shadow", "How dark the side away from the light is"], lightAngle: ["Light angle", "Where the light comes from, in turns anticlockwise from the right"],
 	haze: ["Glow color", "The atmosphere's color. Black for the darkest shade instead"], atmo: ["Atmosphere", "How far the glow reaches, in radii"], corona: ["Corona", "How far the flickering edge of gas reaches, which makes it shine"],
 	clouds: ["Cover", "How much of it clouds cover"], cloudColor: ["Cloud color", "What color clouds are"], cloudAlpha: ["Opacity", "How see-through clouds are"], cloudScale: ["Fineness", "How many times as fine as the surface clouds are"],
 	ringFrom: ["Inner edge", "Where the ring starts, in radii from the middle"], ringWidth: ["Width", "How wide it is, in radii"], ringThick: ["Thickness", "How thick it looks from its edge"], ringAlpha: ["Opacity", "How see-through it is: 0 for no ring"],
-	ringColor: ["Ring color", "What color the ring is"], ringBands: ["Band contrast", "How marked its bands and the gaps between them are"], ringCount: ["Bands", "How many bands it has"],
+	ringColor: ["Ring color", "What color the ring is"], ringBands: ["Band contrast", "How marked its bands and the gaps between them are"], ringCount: ["Bands", "How many bands it has when narrowest. Wider ones have more, up to 4 times as many"],
 	ringHeat: ["Heat", "How hot it glows: 0 for a plain ring"], ringDoppler: ["Doppler", "How much hotter the side coming towards you looks"], ringFlow: ["Flow", "How fast it flows round, in times the spin"], ringLens: ["Light bending", "How far light from behind is bent around a black hole"],
 	smoothing: ["Smoothing", "How smoothly the shades blend into each other: 0 is flat shades with clean edges, 1 no edges at all"],
 	sharpLine: ["Sharp line", "Keeps the line between Dark and Light sharp while the rest is smoothed"],
@@ -243,23 +243,28 @@ const patternPad = () => {
 	} }
 }
 
-// The ring from its middle outwards, whose edges can be dragged
-const RING_SPAN = 5
+// The ring from its middle outwards, whose edges can be dragged. Its steps are finer the nearer and
+// narrower it is (surface.js), so the bar is too: a radius r is at RING_SCALE (2 ** (RING_GROWTH * at) - 1)
+// from 0 to 1 along it, half way being 4 radii and all of it 32, past the furthest a ring reaches
+const RING_SCALE = 2 / 3, RING_GROWTH = 2 * log2(7)
+const ringAt = r => log2(max(r, 0) / RING_SCALE + 1) / RING_GROWTH, ringRadius = at => RING_SCALE * (2 ** (RING_GROWTH * at) - 1)
 const ringBar = () => {
 	const band = h("div", { class: "ring-band" }), inner = h("div", { class: "handle" }), outer = h("div", { class: "handle" })
-	const bar = h("div", { class: "ring-bar" }, h("div", { class: "planet" }), band, inner, outer)
-	const FROM = FIELDS.get("ringFrom"), WIDTH = FIELDS.get("ringWidth")
+	const planet = h("div", { class: "planet", style: `width: ${ringAt(1) * 100}%` })
+	const bar = h("div", { class: "ring-bar" }, planet, band, inner, outer)
+	const FROM = FIELDS.get("ringFrom"), WIDTH = FIELDS.get("ringWidth"), FARTHEST = FROM.unpack(FROM.hi)
 	const edges = () => { const from = rounded(FROM, store.look.ringFrom ?? 1); return [from, from + rounded(WIDTH, store.look.ringWidth)] }
 	let held = 0
 	onDrag(bar, (x, _, e, first) => {
-		const v = clamp(x, 0, 1) * RING_SPAN, [from, to] = edges()
-		if (first) held = abs(v - from) < abs(v - to) ? 0 : 1
-		// Its other edge stays where it is
-		const start = held ? from : clamp(v, 1, to)
-		store.setFields({ ringFrom: rounded(FROM, start), ringWidth: rounded(WIDTH, max((held ? v : to) - start, 0)) })
+		const at = clamp(x, 0, 1), v = ringRadius(at), [from, to] = edges()
+		if (first) held = abs(at - ringAt(from)) < abs(at - ringAt(to)) ? 0 : 1
+		// Its other edge stays where it is, as near as the width's steps let it: the width's worked out from
+		// where the inner edge is once it's rounded, as the two are rounded apart
+		const start = held ? from : rounded(FROM, clamp(v, 1, min(to, FARTHEST)))
+		store.setFields({ ringFrom: start, ringWidth: rounded(WIDTH, max((held ? v : to) - start, 0)) })
 	})
 	return { el: h("div", { class: "visual" }, bar, h("p", { class: "hint" }, "Drag the ring's edges, from the star's middle on the left.")), refresh: () => {
-		const [from, to] = edges().map(v => min(v / RING_SPAN, 1) * 100)
+		const [from, to] = edges().map(v => min(ringAt(v), 1) * 100)
 		inner.style.left = `${from}%`; outer.style.left = `${to}%`
 		band.style.left = `${from}%`; band.style.width = `${to - from}%`
 		band.style.background = toLongHex(store.look.ringColor ?? { x: .5, y: .5, z: .5 })
@@ -309,7 +314,7 @@ const PARTS = {
 			set: v => store.setFields({ tilt: rounded(FIELDS.get("tilt"), ((v - 90 + 90) % 180 + 180) % 180 - 90) }),
 		}), fields("tilt speed drift")),
 	]],
-	ground: ["Ground", () => [section("Ice", null, fields("ice iceColor iceRough")), section("Desert", "In the Highlights color.", fields("desert desertAt"))]],
+	ground: ["Ground", () => [section("Ice", null, fields("ice iceColor iceRough")), section("Desert", "In the Highlights color.", fields("desert"))]],
 	clouds: ["Clouds", () => [section(null, null, fields("clouds cloudColor cloudAlpha cloudScale"), fields("drift"))]],
 	light: ["Light", () => [
 		section("Glow", null, fields("haze atmo corona")),

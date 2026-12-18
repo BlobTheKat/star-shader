@@ -70,7 +70,7 @@ export const CATEGORIES = {
 		const own = vivid(c, .6), air = rand(), thick = rand(.06, .14), ice = rand(), much = rand(.15, .35)
 		return {
 			...world(rand), low: scale(own, .58), high: scale(own, .78), highest: scale(mix(own, WHITE, .25), .95), level: rand(-.12, .12), lowestAt: .16, highestAt: .2,
-			desert: rand(), desertAt: rand(0, .5), ice: ice < .3 ? much : 0, iceRough: rand(.2, .5),
+			desert: rand() * (rand() < .25 ? -1 : 1), ice: ice < .3 ? much : 0, iceRough: rand(.2, .5),
 			haze: mix(own, WHITE, .2), atmo: air < .6 ? thick : 0, noiseScale: rand(.08, .12), stretch: rand(.6, 1),
 		}
 	},
@@ -197,7 +197,7 @@ const MODIFIERS = {
 		const big = n > 1
 		Object.assign(look, {
 			ringFrom: (big ? 1.4 : 1.5) + shift, ringWidth: big ? 1 : .4, ringThick: big ? .03 : .02, ringAlpha: big ? .93 : .6,
-			ringColor: scale(mix(c, rgb(.8, .72, .6), .5), .92), ringBands: big ? 1 : 0, ringCount: floor(rand(2, 10)),
+			ringColor: scale(mix(c, rgb(.8, .72, .6), .5), .92), ringBands: big ? 1 : 0, ringCount: floor(rand(2, 5)),
 		})
 	},
 	// A hot ring flowing round, as a black hole's disk does, but with no light bent round it
@@ -234,7 +234,7 @@ export const generateLook = (category, modifiers, color, seed = 0) => {
 	if (!Object.hasOwn(CATEGORIES, category)) throw new Error(`There's no category "${category}"`)
 	const rand = randomFrom(seed), offsetX = rand(), offsetY = rand(), drift = rand(.001, .002), backwards = rand() < .15, ringSeed = rand(0, 2 ** 32)
 	const look = {
-		speed: 0, desertAt: .25, iceColor: rgb(.93, .93, 1), iceRough: .2, cloudColor: WHITE, cloudAlpha: 1, cloudScale: 1,
+		speed: 0, iceColor: rgb(.93, .93, 1), iceRough: .2, cloudColor: WHITE, cloudAlpha: 1, cloudScale: 1,
 		offsetX, offsetY, drift, ...CATEGORIES[category](color, rand),
 	}
 	if (backwards) look.speed *= -1

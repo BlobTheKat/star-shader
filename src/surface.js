@@ -144,10 +144,13 @@ const softness = look => {
 const coronaReach = look => (look.corona ?? 0) * (6 + 1.5 * softness(look))
 
 // A hot ring or disk shines: it's HOT_BOOST hotter all over (whiter, see RING), its coolest shade is
-// HOT_LIGHT of the way to its warm one, and round it is a halo, from HALO_MIN as bright
-// as its warm shade (for ringHeat 0) to fully (1), and less the less opaque it is, which fades by a factor of e every HALO_BASE + HALO_PER_WIDTH times its width
-// radii, drawn out to HALO_REACH times that
+// HOT_LIGHT of the way to its warm one, and round it is a halo, from HALO_MIN as bright as its warm shade
+// (for ringHeat 0) to fully (1), and less the less opaque it is, which fades by a factor of e every
+// HALO_BASE + HALO_PER_WIDTH times its width radii, drawn out to HALO_REACH times that. Below a ringHeat of
+// HOT_FULL, all three fade (fullHeat), towards HOT_COOL cooler than no boost, none of the way, and HALO_COOL
+// as bright
 const HOT_BOOST = .2, HOT_LIGHT = .5, HALO_MIN = .5, HALO_BASE = .1, HALO_PER_WIDTH = .15, HALO_REACH = 5
+const HOT_FULL = 3 / 7, HOT_COOL = .2, HALO_COOL = .5
 const haloWidth = ringWidth => HALO_BASE + HALO_PER_WIDTH * ringWidth
 
 // A packed field: bits is how many it takes (a channel, for colors), a negative number being signed,
@@ -164,6 +167,26 @@ const part = (key, name, bits, isColor = false) => {
 }
 const color = (key, name, bits) => part(key, name, bits, true)
 const step = (key, name, bits, per) => field(key, name, bits, v => v * per, x => x / per, `x / ${per.toFixed(1)}`)
+// 2 to the power of t, cheaply: exact at whole numbers, and straight between them. In GLSL (glslExp2(), of
+// x / per) that's adding t, in fixed point, to the bits of the float 1, as its exponent and mantissa. And its
+// inverse, which in GLSL (glslLog2()) is those bits less the float 1's, in fixed point
+const cheapExp2 = t => { const e = floor(t); return 2 ** e * (1 + t - e) }
+const cheapLog2 = y => { if (!(y > 0)) return -Infinity; const e = floor(log2(y)); return e + y / 2 ** e - 1 }
+const glslFloat = n => Number.isInteger(n) ? `${n}.` : `${n}`
+const glslExp2 = (x, per) => `intBitsToFloat(${0x3f800000} + int(${x} * ${glslFloat(2 ** 23 / per)}))`
+const glslLog2 = y => `(float(floatBitsToInt(${y}) - ${0x3f800000}) / ${glslFloat(2 ** 23)})`
+// A field of scale times cheapExp2((x + shift) / per), per steps an octave
+const power = (key, name, bits, per, scale, shift = 0) => field(key, name, bits,
+	v => cheapLog2(v / scale) * per - shift, x => scale * cheapExp2((x + shift) / per),
+	`${glslFloat(scale)} * ${glslExp2(shift ? `(x + ${glslFloat(shift)})` : "x", per)}`)
+// A field from `from` up, by scale times (cheapExp2(x / per) - 1)
+const octaves = (key, name, bits, per, scale, from = 0) => field(key, name, bits,
+	v => cheapLog2(max((v - from) / scale + 1, 1)) * per, x => from + (cheapExp2(x / per) - 1) * scale,
+	`${glslFloat(from)} + (${glslExp2("x", per)} - 1.) * ${glslFloat(scale)}`)
+// How many times ringCount bands the widest ring has, the narrowest having ringCount (FIELD_GROUPS.Ring)
+const RING_COUNT_MOST = 4
+// ringWidth's steps an octave, and its scale (octaves())
+const RING_WIDTH_PER = 8, RING_WIDTH_SCALE = .1
 // A field only hot rings have (hot true), or only the others (false): see LAYOUT
 const ifHot = (hot, f) => ({ ...f, hot })
 /** The fields, by what they're for */
@@ -176,20 +199,20 @@ export const FIELD_GROUPS = {
 	],
 	// Its noise: how many periods a radius at its middle, how much it's stretched along the equator
 	// (less than 1 being longer, more being squeezed), and which part of it shows. How fast that moves,
-	// and clouds do over it. And how far its axis is tilted, in degrees: it's always in the screen's plane.
-	// That's not packed, but turned into the turn the shader's given (drawStarSurface())
+	// and how fast clouds drift over it and the ice's edge shifts (drift). And how far its axis is tilted, in
+	// degrees: it's always in the screen's plane. That's not packed, but turned into the turn the shader's
+	// given (drawStarSurface())
 	Noise: [
-		field("ns", "noiseScale", 5, v => log2(v * 32) * 6, x => 2 ** (x / 6) / 32, "exp2(x / 6.) / 32."),
-		field("st", "stretch", 4, v => log2(v) * 3 + 12, x => 2 ** ((x - 12) / 3), "exp2((x - 12.) / 3.)"),
-		step("ox", "offsetX", 5, 32), step("oy", "offsetY", 5, 32), step("sp", "speed", -12, TIME_PERIOD), step("dr", "drift", -6, TIME_PERIOD),
+		power("ns", "noiseScale", 5, 6, 1 / 32), power("st", "stretch", 4, 3, 1, -12),
+		step("ox", "offsetX", 5, 32), step("oy", "offsetY", 5, 32), step("sp", "speed", -12, TIME_PERIOD), step("dr", "drift", -5, TIME_PERIOD),
 		field("ti", "tilt", -5, v => v / 6, x => x * 6, null),
 	],
-	// Its ground. How much more desert (highest) there is around a latitude, desertAt (0 at the equator
-	// to 1 at the poles), than elsewhere. How far ice covers it from the poles, 0 being none, its color,
-	// and how uneven its edge is. How dark its shadow is, on the side away from the light, which is in
-	// front of it, towards lightAngle (in turns)
+	// Its ground. How much more desert (highest) there is either side of the equator than elsewhere, or
+	// if negative, on the equator. How far ice covers it from the poles, 0 being none, its color, and how
+	// uneven its edge is. How dark its shadow is, on the side away from the light, which is in front of
+	// it, towards lightAngle (in turns)
 	World: [
-		part("de", "desert", 2), step("da", "desertAt", 3, 8), part("ic", "ice", 3), color("icc", "iceColor", 5), step("icr", "iceRough", 3, 10),
+		field("de", "desert", -4, v => v * 7, x => x / 7, "x / 7."), part("ic", "ice", 4), color("icc", "iceColor", 5), step("icr", "iceRough", 3, 10),
 		part("sh", "shadow", 4), step("an", "lightAngle", 4, 16),
 	],
 	// What's over it. Its atmosphere: its color (or black for lowest), and how far it reaches, in radii
@@ -201,11 +224,13 @@ export const FIELD_GROUPS = {
 		field("cls", "cloudScale", 3, v => v * 2 - 1, x => (x + 1) / 2, "(x + 1.) / 2."),
 	],
 	// Its ring, or disk, around the equator, so it's seen from its edge: how far from the middle it
-	// starts and how much further it ends, in radii, half how thick it is, how opaque (0 for none), its
-	// color, how marked its bands are (how clear the gaps between them, and how much darker some are),
-	// and how many it has, 2 if left out. Hot ones have no bands
+	// starts (up to 8) and how much further it ends (up to about 23), in radii, in finer steps the nearer
+	// and narrower, half how thick it is, how opaque (0 for none), its color, how marked its bands are (how
+	// clear the gaps between them, and how much darker some are), and how many it has, 2 if left out, for
+	// the narrowest, and more the wider, up to RING_COUNT_MOST times as many for the widest, by how many
+	// octaves wide it is (rounded down). Hot ones have no bands
 	Ring: [
-		field("rf", "ringFrom", 5, v => (v - 1) * 10, x => x / 10 + 1, "x / 10. + 1."), step("rw", "ringWidth", 5, 10), step("rt", "ringThick", 3, 100),
+		octaves("rf", "ringFrom", 5, 8, .5, 1), octaves("rw", "ringWidth", 6, RING_WIDTH_PER, RING_WIDTH_SCALE), step("rt", "ringThick", 3, 100),
 		part("ra", "ringAlpha", 4), color("rc", "ringColor", 5), ifHot(false, part("rb", "ringBands", 3)),
 		ifHot(false, field("rn", "ringCount", 4, v => v - 2, x => x + 2, "x + 2.")),
 	],
@@ -227,14 +252,14 @@ const KEYS = new Map(Array.from(FIELDS.values(), f => [f.key, f]))
 // The fields in each of the 8 words, lowest bits first, filling them all. Two with a | between share the
 // same bits, the first being there if the ring's not hot (ringHeat is 0), and the second if it is
 const LAYOUT = [
-	"low speed desert",
-	"ringColor haze smoothing",
+	"low speed smoothing",
 	"lowest lowestAt highestAt stretch",
-	"high noiseScale offsetX ice sharpLine",
+	"high noiseScale offsetX ice",
 	"highest offsetY shadow level",
 	"iceColor atmo corona lightAngle iceRough",
-	"cloudColor ringFrom ringWidth clouds cloudAlpha",
-	"drift ringAlpha ringCount|ringFlow ringBands|ringDoppler ringHeat ringLens ringThick desertAt cloudScale",
+	"cloudColor drift desert clouds cloudAlpha sharpLine",
+	"ringColor ringFrom ringWidth ringThick ringLens",
+	"haze ringAlpha ringCount|ringFlow ringBands|ringDoppler ringHeat cloudScale",
 ]
 // { word, at (its lowest bit) } for each field
 const PLACES = new Map()
@@ -303,17 +328,26 @@ export const unpackLook = packed => {
 }
 
 // GLSL unpacking a field into a variable of its name
+// GLSL for the number packed for a field (or a color's channel, at bit at), unsigned
+const bitsOf = (name, at = PLACES.get(name).at) => {
+	const { word } = PLACES.get(name)
+	return `(param${word >> 2}.${"xyzw"[word & 3]} >> ${at}u & ${2 ** FIELDS.get(name).bits - 1}u)`
+}
 // name's value from the words it's packed in
 const unpackPacked = name => {
 	const { bits: n, signed, glsl, isColor } = FIELDS.get(name), { word, at } = PLACES.get(name)
 	const from = `param${word >> 2}.${"xyzw"[word & 3]}`
-	const get = at => glsl.replace(/\bx\b/g, signed ? `float(int(${from} << ${32 - at - n}u) >> ${32 - n})` : `float(${from} >> ${at}u & ${2 ** n - 1}u)`)
+	const get = at => glsl.replace(/\bx\b/g, signed ? `float(int(${from} << ${32 - at - n}u) >> ${32 - n})` : `float${bitsOf(name, at)}`)
 	return isColor ? `vec3 ${name} = vec3(${get(at)}, ${get(at + n)}, ${get(at + 2 * n)});` : `float ${name} = ${get(at)};`
 }
 /** The name of the #define with a field's value, in place of its packed words (surfaceGLSL()) */
 export const fieldMacro = name => name.replace(/[A-Z]/g, "_$&").toUpperCase()
 // name's value from its #define
 const unpackDefined = name => `${FIELDS.get(name).isColor ? "vec3" : "float"} ${name} = ${fieldMacro(name)};`
+// GLSL for how many octaves wide the ring is, the number packed for ringWidth (see octaves()): from its
+// bits, or worked out again from its #define
+const ringOctavesPacked = () => `float${bitsOf("ringWidth")}`
+const ringOctavesDefined = () => `clamp(round(${glslLog2(`(${fieldMacro("ringWidth")} / ${glslFloat(RING_WIDTH_SCALE)} + 1.)`)} * ${glslFloat(RING_WIDTH_PER)}), 0., ${glslFloat(FIELDS.get("ringWidth").hi)})`
 
 // Distances are in radii from its middle. param0, param1: how it looks, packed, param2: (how
 // opaque its atmosphere is, how opaque all of it is, the cosine and sine of its tilt), param3: the time,
@@ -331,7 +365,8 @@ const unpackDefined = name => `${FIELDS.get(name).isColor ? "vec3" : "float"} ${
 // RING in those for what has a ring or disk, and NOISE_3D in those whose ball is in the cube of noise, or
 // IMAGE in those whose ball and corona are of an image (their clouds and ring are still of the flat noise).
 // noiseKind is "cube", "image" or "flat"
-const surfaceSource = (ball, ring, noiseKind, unpack = unpackPacked) => {
+const surfaceSource = (ball, ring, noiseKind, defined = false) => {
+	const unpack = defined ? unpackDefined : unpackPacked, ringOctaves = defined ? ringOctavesDefined : ringOctavesPacked
 	const unpackAll = (...names) => names.map(unpack).join("\n\t")
 	return `
 ${ball ? "#define BALL" : ""}
@@ -375,6 +410,10 @@ vec2 bulge(vec2 v){
 #ifdef RING
 // How much darker a ring's band i is, 0 to 1, unevenly: the innermost not at all, the next nearly fully
 float bandShade(float i){ return .5 - .5 * cos(i * 2.5); }
+// How far a ring's gap i is off its even place, in bands, and half how wide it is, unevenly, seed
+// (a star's own) making each ring's its own. Together under half a band, so the nearest even place is
+// always the nearest gap's
+vec2 bandGap(float i, float seed){ return vec2(.28 * sin(i * 2.9 + seed) * cos(i * 1.3 + 2. * seed), .1 + .06 * cos(i * 4.1 + seed)); }
 
 // The ring or disk, where a line meets it, in three steps (macros, as they're taken for each crossing in
 // turn, since some phones' drivers get loops over arrays and inout parameters wrong), as the derivatives of what each finds are taken between them.
@@ -384,11 +423,17 @@ float bandShade(float i){ return .5 - .5 * cos(i * 2.5); }
 // edge), which the star's own view sees from its edge, so it's a line right across.
 // Over the part of the line inside the slab, from ta to tb, it's there if the line gets within its outer
 // edge and past its inner one. HIT is where the line comes nearest its axis there, and AT how far from
-// the axis that is, how far the line gets from it, and how far inside the slab it is (less than 0 outside)
-#define RING_MEET(O, K, HIT, AT) { \\
+// the axis that is, how far the line gets from it, and how far inside the slab it is (less than 0 outside).
+// The ball's surface is AHEAD further along the line than where it crosses the ring's plane (less than 0
+// if it's before it): FRONT is whether the line's inside the slab before that, as seen nearly edge on, it
+// is for a long way either side of the plane. With CUT, only the part before the surface counts, the rest
+// being hidden by the ball
+#define RING_MEET(O, K, AHEAD, CUT, HIT, AT, FRONT) { \\
 	vec3 o = (O), k = (K); \\
 	float slab = ringThick * sqrt(clamp((ringTo - abs(o.x)) / ringWidth, 0., 1.)); \\
 	float slope = abs(k.y) < 1e-5 ? 1e-5 : k.y, mid = -o.y / slope, reach = (slab + px * .5) / abs(slope), ta = mid - reach, tb = mid + reach; \\
+	FRONT = (AHEAD) >= -reach; \\
+	if(FRONT && (CUT)) tb = min(tb, mid + (AHEAD)); \\
 	float tn = clamp(-dot(o.xz, k.xz) / max(dot(k.xz, k.xz), 1e-9), ta, tb); \\
 	HIT = o.xz + k.xz * tn; \\
 	AT = vec3(length(HIT), max(length(o.xz + k.xz * ta), length(o.xz + k.xz * tb)), slab + 2. * ringTo * abs(slope) - abs(o.y)); \\
@@ -405,12 +450,13 @@ float bandShade(float i){ return .5 - .5 * cos(i * 2.5); }
 #define RING_HEAT_AT(HIT, AT, HEAT) { \\
 	float at = clamp((AT.x - ringFrom) / ringWidth, 0., 1.), turnAt = atan(HIT.y, HIT.x) / TAU; \\
 	float outside = noise(vec2(turnAt * 2. + flow, .8)), inside = noise(vec2(turnAt * 2. + flow * 3., AT.x * .07 + .25)); \\
-	HEAT = vec2(${.1 + HOT_BOOST} + .9 * ringHeat - at * 1.3 + .35 * mix(inside, outside, at) \\
+	HEAT = vec2(${.1 + HOT_BOOST} + .9 * ringHeat - ${HOT_BOOST + HOT_COOL} * (1. - fullHeat) - at * 1.3 + .35 * mix(inside, outside, at) \\
 		+ .35 * ringDoppler * sign(speed * ringFlow) * clamp(HIT.x / ringFrom, -1., 1.), ringTo + ringWidth * .04 * outside); \\
 }
 // What it looks like there, premultiplied, into OUT, hw being how much its heat changes over a pixel. Its
-// bands are by the radius at HIT: ringCount of them, wider and narrower by turns, with gaps between (gapAt
-// being the nearest's number, past how far past it), a fifth as wide, but none in a hot one. Where they're
+// bands are by the radius at HIT: ringCount of them, unevenly wide, with gaps between (gapAt being the
+// nearest's number, past how far past it), each shifted and widened its own way (bandGap()), a fifth as
+// wide on average, but none in a hot one. Where they're
 // too thin to see (bw being how many a pixel covers), they fade to what they'd average. Its halo is drawn
 // apart from it, in main().
 // Its edges are smoothed over a pixel, but at most aa, as where the ray jumps from one part of the disk
@@ -419,10 +465,11 @@ float bandShade(float i){ return .5 - .5 * cos(i * 2.5); }
 	float at = clamp((AT.x - ringFrom) / ringWidth, 0., 1.), aa = max(px * 4., .02); \\
 	float line = edge(HEAT.y - AT.x, min(W.x, aa)) * edge(AT.y - ringFrom, min(W.y, aa)) * edge(AT.z, px); \\
 	float bands = at * ringCount, gapAt = clamp(floor(bands + .5), 1., ringCount - 1.), bw = W.x * ringCount / ringWidth, clear = clamp(1.5 - bw, 0., 1.); \\
-	float past = bands - gapAt - .2 * mod(gapAt, 2.); \\
+	vec2 gap = bandGap(gapAt, offsetX * TAU); \\
+	float past = bands - gapAt - gap.x; \\
 	float dark = mix(.5, mix(bandShade(gapAt - 1.), bandShade(gapAt), edge(past, bw)), clear); \\
-	line *= 1. - ringBands * mix(.2, edge(.1 - abs(past), bw), clear); \\
-	vec3 shade = mix(mix(mix(ringColor, warm, ${HOT_LIGHT} * isHot) * (1. - .35 * ringBands * dark), warm, edge(HEAT.x - .45, HW)), vec3(1), edge(HEAT.x - .85, HW)); \\
+	line *= 1. - ringBands * mix(.2, edge(gap.y - abs(past), bw), clear); \\
+	vec3 shade = mix(mix(mix(ringColor, warm, ${HOT_LIGHT} * fullHeat) * (1. - .35 * ringBands * dark), warm, edge(HEAT.x - .45, HW)), vec3(1), edge(HEAT.x - .85, HW)); \\
 	OUT = vec4(shade, 1) * ringAlpha * line; \\
 }
 
@@ -491,7 +538,9 @@ void main(){
 	// The ball's noise, and how far past the edges of its desert, its ice and its clouds this is
 	vec4 ground = vec4(0, 0, 0, -1);
 	if(inside){
-		${unpackAll("highestAt", "desert", "desertAt", "iceRough")}
+		${unpackAll("highestAt", "desert", "iceRough", "drift")}
+		// Whole numbers of times the movement and the drift, so they don't jump as those wrap around
+		drift = fract(param3 * drift * ${TIME_PERIOD}.);
 #ifdef NOISE_3D
 		vec3 on = seen / max(d, 1.);
 		float n = noise3D(spun(on, turn) * scale3 + offset3) + level;
@@ -504,12 +553,20 @@ void main(){
 		uv *= scale;
 		float n = pattern(uv + moved, sharp) + level;
 #endif
-		ground = vec4(n, n - highestAt + desert * (.12 - .5 * abs(abs(q.y) - desertAt)), abs(q.y) + n * iceRough - 1. + ice * .48, -1);
+		// Desert either side of the equator, or on it if negative. The ice's edge follows the ground, and
+		// shifts a little with noise drifting over it
+		float lat = abs(q.y), iceShift = 0.;
+		if(ice > 0.){
+#ifdef NOISE_3D
+			iceShift = .4 * noise3D(spun(on, turn + drift * ${2 * TURNS}.) * scale3 * 2. + offset3 + vec3(.29, .17, .53));
+#else
+			iceShift = .4 * noise(uv * 2. + moved * 2. + vec2(drift * 2., .29));
+#endif
+		}
+		ground = vec4(n, n - highestAt + abs(desert) * (.12 - .5 * abs(lat - .25 * step(0., desert))), lat + (n + iceShift) * iceRough - 1. + ice * .48, -1);
 		if(clouds > 0.){
-			// Whole numbers of times the movement and the drift, so they don't jump as those wrap around. The
-			// finer noise drifts a little faster, so the clouds change shape as they go
-			${unpackAll("drift", "cloudScale")}
-			drift = fract(param3 * drift * ${TIME_PERIOD}.);
+			// The finer noise drifts a little faster, so the clouds change shape as they go
+			${unpackAll("cloudScale")}
 #ifdef NOISE_3D
 			// Going round a little faster than the ground, rather than moving across it
 			vec3 fine = scale3 * cloudScale;
@@ -587,14 +644,15 @@ void main(){
 	// crossing is the ring there, along the curve's tangent there, which a short way through the thin
 	// ring is as good as the curve: k + (bent - k) (1 - s), through o + (bent - k) u s, with
 	// s = c² / (u² + c²) as far as the ray's still to turn there. Seen from its edge, a root is 0, the
-	// straight ray along it. Crossings nearer than the ball's surface (or than its middle, past its edge)
-	// are in front of it, the rest behind, where a hole's curved ray meets the far half of its disk over
-	// and under it, as its light bent round it. The first crossing hides the second, even see-through
+	// straight ray along it. Crossings whose slab the ray's in before the ball's surface (or its middle, past
+	// its edge) are in front of it, the rest behind, where a hole's curved ray meets the far half of its disk
+	// over and under it, as its light bent round it. The first crossing hides the second, even see-through
 	${unpackAll("ringFrom", "ringWidth", "ringThick", "ringColor", "ringBands", "ringCount", "ringHeat", "ringDoppler", "ringFlow", "ringLens")}
 	ringWidth = max(ringWidth, .01);
-	float ringTo = ringFrom + ringWidth, isHot = step(.001, ringHeat), c2 = .25 * max(d * d, 1.);
+	float ringTo = ringFrom + ringWidth, isHot = step(.001, ringHeat), fullHeat = min(ringHeat * ${1 / HOT_FULL}, 1.), c2 = .25 * max(d * d, 1.);
 	// A hot one's bits for these are ringDoppler and ringFlow (LAYOUT), which only it uses
 	ringBands *= 1. - isHot;
+	ringCount = floor(ringCount * (1. + ${ringOctaves()} * ${(RING_COUNT_MOST - 1) / FIELDS.get("ringWidth").hi}));
 	vec3 warm = mix(ringColor, vec3(1), .4), o = toStar * vec3(p, 0.), k = toStar[2];
 	// For each crossing: where it is, whether it's there, and whether it's in front of the ball
 	vec2 hitA = vec2(0), hitB = vec2(0);
@@ -616,11 +674,12 @@ void main(){
 		// In order along the ray. One that's less than 0 isn't there
 		float uA = min(u1, u2), uB = max(u1, u2);
 		float sA = c2 / (uA * uA + c2), sB = c2 / (uB * uB + c2);
-		RING_MEET(o + turned * uA * sA, k + turned * (1. - sA), hitA, atA)
-		RING_MEET(o + turned * uB * sB, k + turned * (1. - sB), hitB, atB)
-		// In front of the ball is nearer than its surface (t < 0 past its edge), where t = (u² - c²) / 2u
+		// In front of the ball is nearer than its surface (t < 0 past its edge), each crossing being at
+		// t = (u² - c²) / 2u. Over the ball, only what's before its surface shows
 		float near = -sqrt(max(1. - d * d, 0.));
-		frontA = uA * uA - c2 <= 2. * near * uA; frontB = uB * uB - c2 <= 2. * near * uB;
+		float tA = (uA * uA - c2) / (2. * (abs(uA) < 1e-9 ? 1e-9 : uA)), tB = (uB * uB - c2) / (2. * (abs(uB) < 1e-9 ? 1e-9 : uB));
+		RING_MEET(o + turned * uA * sA, k + turned * (1. - sA), near - tA, d < 1., hitA, atA, frontA)
+		RING_MEET(o + turned * uB * sB, k + turned * (1. - sB), near - tB, d < 1., hitB, atB, frontB)
 		isA = uA >= 0. && uA <= 1e6; isB = uB >= 0. && uB <= 1e6;
 	}
 	vec3 atAW = fwidth(atA), atBW = fwidth(atB);
@@ -660,7 +719,7 @@ void main(){
 		if(outside) HALO(meet, k + turned * (1. - s), true, awayAll)
 		float lit = mix(exp(-min(awayNear, awayAll) / haloWidth), exp(-awayNear / haloWidth) * min(2. * slant, 1.), disc);
 		lit = max(lit - ${exp(-HALO_REACH)}, 0.) * ${1 / (1 - exp(-HALO_REACH))};
-		halo = vec4(warm, 0) * (${HALO_MIN} + ${1 - HALO_MIN} * ringHeat) * ringAlpha * lit;
+		halo = vec4(warm, 0) * (${HALO_MIN} + ${1 - HALO_MIN} * ringHeat) * mix(${HALO_COOL}, 1., fullHeat) * ringAlpha * lit;
 	}
 
 	// Its shadow on the ball: where the way from there to the light, which is in front of the screen,
@@ -720,6 +779,8 @@ export const makeSurface = (color, look, cube = true, image = null) => {
 		reach: 1 + max(atmo, coronaReach(look), ring + HALO_REACH * halo),
 		/** The same, but for the end of its glow, too faint to matter */
 		seen: 1 + max(atmo * .7, coronaReach(look) / 2, ring + 2 * halo),
+		/** How far it reaches with its ring, if any, but not its glow, in radii */
+		rings: ringAlpha ? max(1, ringFrom + ringWidth * (ringHeat ? 1.06 : 1)) : 1,
 	}
 }
 
@@ -752,7 +813,7 @@ const imageIn = new Map()
  * The GLSL that draws a surface, as Gamma's Shader() takes it (see surfaceShader()), or with defined, taking
  * each field from a #define (fieldMacro()) rather than its packed words
  */
-export const surfaceGLSL = (surface, defined = false) => surfaceSource(...surface.kind, defined ? unpackDefined : unpackPacked)
+export const surfaceGLSL = (surface, defined = false) => surfaceSource(...surface.kind, defined)
 /**
  * How far a surface reaches from its middle across the view and up it, in radii, turned by turn (as
  * drawStarSurface() takes it)
